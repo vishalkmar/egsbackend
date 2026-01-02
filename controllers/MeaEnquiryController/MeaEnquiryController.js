@@ -204,6 +204,36 @@ const getMyMeaEnquiries = async (req, res) => {
 };
 
 
+// PATCH /api/mea/mea-attestation/enquiry/:id -> update status & payment
+const updateMeaEnquiryById = async (req, res) => {
+  try {
+    const { status, payment } = req.body;
+    const updates = {};
+
+    if (status) {
+      const validStatuses = ['Pending', 'Approved', 'Rejected', 'Dispatched', 'Received'];
+      if (!validStatuses.includes(status)) {
+        return res.status(400).json({ message: "Invalid status" });
+      }
+      updates.status = status;
+    }
+
+    if (payment) {
+      const validPayments = ['Paid', 'Pending'];
+      if (!validPayments.includes(payment)) {
+        return res.status(400).json({ message: "Invalid payment status" });
+      }
+      updates.payment = payment;
+    }
+
+    const updated = await MeaEnquiry.findByIdAndUpdate(req.params.id, updates, { new: true });
+    if (!updated) return res.status(404).json({ message: "Not found" });
+    return res.json({ message: "Updated successfully", item: updated });
+  } catch (err) {
+    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+  }
+};
+
 module.exports = {
   createMeaEnquiry,
   getAllMeaEnquiries,
@@ -211,4 +241,5 @@ module.exports = {
   deleteMeaEnquiryById,
   resendMeaEnquiryEmailsById,
   getMyMeaEnquiries,
+  updateMeaEnquiryById,
 };

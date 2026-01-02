@@ -45,6 +45,10 @@ const MeaEnquirySchema = new mongoose.Schema(
       adminSent: { type: Boolean, default: false },
       lastEmailAt: { type: Date, default: null },
     },
+
+    // status & payment
+    status: { type: String, enum: ['Pending', 'Approved', 'Rejected', 'Dispatched', 'Received'], default: 'Pending' },
+    payment: { type: String, enum: ['Paid', 'Pending'], default: 'Pending' },
   },
   { timestamps: true }
 );
