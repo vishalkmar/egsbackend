@@ -13,5 +13,6 @@ router.use('/hrd', require('../routes/HrdAttestationRoute/HrdAttestationRoute'))
 router.use('/insurance', require('../routes/InsuranceRoute/InsuranceRoute'))
 router.use('/dummy-ticket', require('../routes/DummyTicketRoute/DummyTicketRoute'))
 router.use('/courier', require('../routes/CourierRoute/CourierRoute'))
+router.use('/uploads', require('./uploads'))
 
 module.exports = router;

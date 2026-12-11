@@ -25,7 +25,7 @@ function allowedOrigins() {
 const ORIGINS = allowedOrigins();
 const isAllowedOrigin = (origin) => ORIGINS.has(norm(origin));
 
-const ALLOWED_HEADERS = "Content-Type, X-Requested-With";
+const ALLOWED_HEADERS = "Content-Type, X-Requested-With, X-File-Name";
 const ALLOWED_METHODS = "GET, POST, PATCH, DELETE, OPTIONS";
 
 /** Strict CORS: only listed origins get credentials; nothing is reflected blindly */
@@ -68,8 +68,10 @@ function csrfGuard(req, res, next) {
     return res.status(403).json({ success: false, message: "Request blocked" });
   }
   const hasBody = Number(req.headers["content-length"] || 0) > 0 || req.headers["transfer-encoding"] !== undefined;
-  const type = String(req.headers["content-type"] || "");
-  if (hasBody && !type.toLowerCase().startsWith("application/json")) {
+  const type = String(req.headers["content-type"] || "").toLowerCase();
+  // file bytes are accepted only on the upload route (octet-stream always needs a CORS preflight)
+  const isUpload = req.path === "/api/uploads" && type.startsWith("application/octet-stream");
+  if (hasBody && !type.startsWith("application/json") && !isUpload) {
     return res.status(415).json({ success: false, message: "Unsupported content type" });
   }
   next();
@@ -133,6 +135,7 @@ const limits = {
   write: limiter(15 * 60 * 1000, 60, ipKey),
   contact: limiter(60 * 60 * 1000, 5, ipKey),
   publicLookup: limiter(15 * 60 * 1000, 30, ipKey),
+  upload: limiter(15 * 60 * 1000, 100, ipKey), // a few applications' worth of documents
 };
 
 /* ---------------- errors ---------------- */

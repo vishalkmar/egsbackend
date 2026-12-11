@@ -33,7 +33,7 @@ app.use(cors);
 app.use(limits.global);
 app.use(csrfGuard);
 
-/* ---------- parsing (JSON only, small bodies: files go to Cloudinary, not here) ---------- */
+/* ---------- parsing (JSON only, small bodies; files use /api/uploads, max 5 MB) ---------- */
 app.use(cookieParser());
 app.use(express.json({ limit: "100kb", strict: true, type: "application/json" }));
 
