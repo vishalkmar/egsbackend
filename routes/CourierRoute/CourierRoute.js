@@ -1,3 +1,4 @@
+const { limits } = require("../../security/http");
 const router = require("express").Router();
 const { requireAdmin } = require("../../middleware/adminAuth");
 const {
@@ -8,7 +9,7 @@ const {
   trackCourier,
 } = require("../../controllers/CourierController/CourierController");
 
-router.get("/track", trackCourier);
+router.get("/track", limits.publicLookup, trackCourier);
 router.get("/admin", requireAdmin, listCouriers);
 router.post("/admin", requireAdmin, createCourier);
 router.patch("/admin/:id", requireAdmin, updateCourier);

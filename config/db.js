@@ -27,24 +27,22 @@ const sequelize = new Sequelize(
 
 const connectDB = async () => {
   await sequelize.authenticate();
-  console.log(`${dialect.toUpperCase()} connected: ${process.env.DATABASE_HOST}:${process.env.DATABASE_PORT}/${process.env.DATABASE_NAME}`);
+  console.log(`${dialect.toUpperCase()} connected`);
 
-  const { initModels } = require("../models");
+  const { initModels, AuthSession, AdminSecurity, AuthOtp } = require("../models");
   initModels();
 
-  const syncMode = String(process.env.DB_SYNC || "false").toLowerCase();
-  if (syncMode === "force") {
-    await sequelize.sync({ force: true });
-    console.log("DB synced (FORCE: tables dropped & recreated)");
-  } else if (syncMode === "alter") {
-    await sequelize.sync({ alter: true });
-    console.log("DB synced (alter)");
-  } else if (syncMode === "true" || syncMode === "safe") {
-    await sequelize.sync();
-    console.log("DB synced (safe)");
-  } else {
-    console.log("DB sync skipped (DB_SYNC=false). Tables not modified.");
+  // Security tables (sessions, admin MFA, admin codes): created if missing.
+  // CREATE TABLE IF NOT EXISTS only, existing tables are never altered.
+  for (const Model of [AuthSession, AdminSecurity, AuthOtp]) {
+    await Model.sync();
   }
+
+  await require("../migrations/20261211-admin-email-opt-in")(sequelize);
+
+  // Business tables are never synced/altered/dropped from code (DB_SYNC force/alter removed:
+  // they would rewrite or wipe production tables). Use reviewed migrations instead.
+  console.log("Security migration complete; business tables untouched.");
 };
 
 module.exports = connectDB;

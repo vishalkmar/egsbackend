@@ -1,20 +1,20 @@
-const jwt = require("jsonwebtoken");
+const { authenticate } = require("../security/sessions");
 
-exports.requireAdmin = (req, res, next) => {
+const adminEmail = () => String(process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+
+/**
+ * Super admin only. Access cookie must verify (HS256 + issuer + admin audience, separate key
+ * from user tokens) and its session must be live (MFA-completed sessions only).
+ */
+exports.requireAdmin = async (req, res, next) => {
   try {
-    const token = req.cookies?.admin_access_token;
-    if (!token) return res.status(401).json({ success: false, message: "Unauthorized" });
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    if (decoded?.role !== "super_admin") {
-      return res.status(403).json({ success: false, message: "Forbidden" });
+    const auth = await authenticate(req, "admin");
+    if (!auth || !adminEmail() || auth.sub !== adminEmail()) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
     }
-
-    // admin info attach
-    req.admin = { email: decoded.email, role: decoded.role };
+    req.admin = { email: auth.sub, role: "super_admin", sid: auth.sid };
     next();
-  } catch (err) {
+  } catch {
     return res.status(401).json({ success: false, message: "Unauthorized" });
   }
 };

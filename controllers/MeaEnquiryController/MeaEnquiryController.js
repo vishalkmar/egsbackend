@@ -4,6 +4,7 @@ const {
   createSubmission, listSubmissions, getSubmissionById,
   updateSubmissionStatus, updateSubmissionFields, deleteSubmission, markEmailSent,
 } = require("../../utils/submissionService");
+const { indexDocuments, indexPassports } = require("../../utils/documentKinds");
 
 const SUBMISSION_TYPE = "mea";
 const isValidEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || "").trim());
@@ -31,6 +32,7 @@ const normalizeMeaBodies = (body) => {
     docType: pax?.docType || "",
     noOfDocuments: Number(pax?.noOfDocuments || 0),
     documents: toArray(pax?.documents),
+    passports: toArray(pax?.passports),
   }));
 };
 
@@ -48,6 +50,9 @@ const validatePayload = (body) => {
   if (!submittedAt || Number.isNaN(submittedAt.getTime())) errors.push("submittedAt must be valid ISO date");
   const docs = Array.isArray(body.documents) ? body.documents : [];
   if (docs.length !== n) errors.push("documents count must match noOfDocuments");
+  // Passport copies are mandatory for MEA: one per document
+  const passports = Array.isArray(body.passports) ? body.passports : [];
+  if (passports.length !== n) errors.push("passport copies count must match noOfDocuments");
   return errors;
 };
 
@@ -77,7 +82,7 @@ const createMeaEnquiry = async (req, res) => {
 
       const submission = await createSubmission({
         Model: MeaEnquiry, submissionType: SUBMISSION_TYPE, payload,
-        documentsInput: body.documents,
+        documentsInput: [...indexDocuments(body.documents), ...indexPassports(body.passports)],
         actor: { role: req.user ? "user" : "system", email: body.email },
       });
 
@@ -97,8 +102,8 @@ const createMeaEnquiry = async (req, res) => {
       items,
     });
   } catch (err) {
-    console.error("Create MEA enquiry error:", err);
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    console.error("Create MEA enquiry error:", err?.name || "Error", err?.code || "");
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -110,7 +115,7 @@ const getAllMeaEnquiries = async (req, res) => {
     });
     return res.json({ count: result.pagination.total, ...result });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -123,7 +128,7 @@ const getMyMeaEnquiries = async (req, res) => {
     });
     return res.json({ count: result.pagination.total, ...result });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -133,7 +138,7 @@ const getMeaEnquiryById = async (req, res) => {
     if (!item) return res.status(404).json({ message: "Not found" });
     return res.json(item);
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -143,7 +148,7 @@ const deleteMeaEnquiryById = async (req, res) => {
     if (!ok) return res.status(404).json({ message: "Not found" });
     return res.json({ message: "Deleted successfully", id: req.params.id });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -158,7 +163,7 @@ const resendMeaEnquiryEmailsById = async (req, res) => {
 
     return res.json({ message: "Emails attempted", emails: { userSent, adminSent } });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -183,7 +188,7 @@ const updateMeaEnquiryById = async (req, res) => {
     const hydrated = await getSubmissionById({ Model: MeaEnquiry, id: req.params.id, withHistory: true });
     return res.json({ message: "Updated successfully", item: hydrated });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 

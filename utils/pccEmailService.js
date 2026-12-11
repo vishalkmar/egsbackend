@@ -1,21 +1,13 @@
-const nodemailer = require("nodemailer");
-require("dotenv").config();
 
-const getTransporter = () => {
-  return nodemailer.createTransport({
-    service: "gmail",
-    auth: {
-      user: process.env.EMAIL_USER, // Gmail login
-      pass: process.env.EMAIL_PASS, // App password
-    },
-  });
-};
+const { getTransporter } = require("./mailer");
+const { safeEnquiry } = require("../security/escapeHtml");
 
 /**
  * ✅ USER EMAIL (to enquiry.email)
  * returns: { subject, text, html, send() }
  */
-const buildUserEmail = (enquiry) => {
+const buildUserEmail = (rawEnquiry) => {
+  const enquiry = safeEnquiry(rawEnquiry);
   const subject = "PCC Legalization Enquiry Received";
 
   const text = `
@@ -81,7 +73,8 @@ EGS Group
  * ✅ ADMIN EMAIL (to process.env.EMAIL_TO)
  * returns: { subject, text, html, send() }
  */
-const buildAdminEmail = (enquiry) => {
+const buildAdminEmail = (rawEnquiry) => {
+  const enquiry = safeEnquiry(rawEnquiry);
   const subject = `New PCC Legalization Enquiry: ${enquiry.email} (${enquiry.country})`;
 
   const docsHtml = (enquiry.documents || [])

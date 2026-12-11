@@ -1,25 +1,20 @@
-const jwt = require("jsonwebtoken");
+const { authenticate } = require("../security/sessions");
+const { User } = require("../models");
 
-exports.requireUser = (req, res, next) => {
+/**
+ * Logged-in user only. Reads the httpOnly access cookie (no Bearer / localStorage tokens),
+ * verifies the JWT (HS256, issuer, audience, expiry) AND that its session is still live,
+ * and that the account still exists. req.user.id always comes from the server, never the client.
+ */
+exports.requireUser = async (req, res, next) => {
   try {
-    const authHeader = req.headers.authorization || req.headers.Authorization;
-    const bearerToken =
-      typeof authHeader === "string" && authHeader.startsWith("Bearer ")
-        ? authHeader.slice(7).trim()
-        : null;
-
-    const token = req.cookies?.access_token || bearerToken;
-    if (!token) return res.status(401).json({ success: false, message: "Unauthorized" });
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    if (decoded?.role !== "user") {
-      return res.status(403).json({ success: false, message: "Forbidden" });
-    }
-    // include userId if present
-    req.user = { id: decoded.userId || null, email: decoded.email, role: decoded.role };
+    const auth = await authenticate(req, "user");
+    if (!auth) return res.status(401).json({ success: false, message: "Unauthorized" });
+    const user = await User.findByPk(auth.sub, { attributes: ["id", "email"] });
+    if (!user) return res.status(401).json({ success: false, message: "Unauthorized" });
+    req.user = { id: user.id, email: user.email, role: "user", sid: auth.sid };
     next();
-  } catch (err) {
+  } catch {
     return res.status(401).json({ success: false, message: "Unauthorized" });
   }
 };

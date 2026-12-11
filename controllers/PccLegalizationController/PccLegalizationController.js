@@ -4,6 +4,7 @@ const {
   createSubmission, listSubmissions, getSubmissionById,
   updateSubmissionStatus, updateSubmissionFields, deleteSubmission, markEmailSent,
 } = require("../../utils/submissionService");
+const { indexDocuments, indexPassports } = require("../../utils/documentKinds");
 
 const SUBMISSION_TYPE = "pcc";
 const isValidEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || "").trim());
@@ -30,6 +31,7 @@ const normalizePccBodies = (body) => {
     country: pax?.country || "",
     noOfDocuments: Number(pax?.noOfDocuments || 0),
     documents: toArray(pax?.documents),
+    passports: toArray(pax?.passports),
   }));
 };
 
@@ -44,6 +46,9 @@ const validatePayload = (body) => {
   if (!submittedAt || Number.isNaN(submittedAt.getTime())) errors.push("submittedAt must be valid ISO date");
   const docs = Array.isArray(body.documents) ? body.documents : [];
   if (docs.length !== n) errors.push("documents count must match noOfDocuments");
+  // Passport copies are optional for PCC, but never more than noOfDocuments
+  const passports = Array.isArray(body.passports) ? body.passports : [];
+  if (passports.length > n) errors.push("passport copies cannot exceed noOfDocuments");
   return errors;
 };
 
@@ -72,7 +77,7 @@ const createPccLegalization = async (req, res) => {
 
       const submission = await createSubmission({
         Model: PccLegalization, submissionType: SUBMISSION_TYPE, payload,
-        documentsInput: body.documents,
+        documentsInput: [...indexDocuments(body.documents), ...indexPassports(body.passports)],
         actor: { role: req.user ? "user" : "system", email: body.email },
       });
       const hydrated = await getSubmissionById({ Model: PccLegalization, id: submission.id });
@@ -91,8 +96,8 @@ const createPccLegalization = async (req, res) => {
       items,
     });
   } catch (err) {
-    console.error("Create PCC enquiry error:", err);
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    console.error("Create PCC enquiry error:", err?.name || "Error", err?.code || "");
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -104,7 +109,7 @@ const getAllPccLegalizations = async (req, res) => {
     });
     return res.json({ count: result.pagination.total, ...result });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -117,7 +122,7 @@ const getMyPccLegalizations = async (req, res) => {
     });
     return res.json({ count: result.pagination.total, ...result });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -127,7 +132,7 @@ const getPccLegalizationById = async (req, res) => {
     if (!item) return res.status(404).json({ message: "Not found" });
     return res.json(item);
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -137,7 +142,7 @@ const deletePccLegalizationById = async (req, res) => {
     if (!ok) return res.status(404).json({ message: "Not found" });
     return res.json({ message: "Deleted successfully", id: req.params.id });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -150,7 +155,7 @@ const resendPccLegalizationEmailsById = async (req, res) => {
     try { await buildAdminEmail(item).send(); adminSent = true; await markEmailSent({ submission: item, kind: "admin" }); } catch (e) {}
     return res.json({ message: "Emails attempted", emails: { userSent, adminSent } });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -175,7 +180,7 @@ const updatePccLegalizationById = async (req, res) => {
     const hydrated = await getSubmissionById({ Model: PccLegalization, id: req.params.id, withHistory: true });
     return res.json({ message: "Updated successfully", item: hydrated });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 

@@ -7,53 +7,67 @@ const {
   updateSubmissionFields,
   deleteSubmission,
 } = require("../../utils/submissionService");
+const { toList, indexPassports } = require("../../utils/documentKinds");
 
 const SUBMISSION_TYPE = "insurance";
 
+const MAX_TRAVELLERS = 10;
+const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
+const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000) + 1;
+
+/**
+ * Travel insurance request (one submission):
+ * destination, travelDate (start), returnDate (end), travellers,
+ * passports[] — one passport copy per traveller (mandatory).
+ */
 const createInsurance = async (req, res) => {
   try {
     const data = req.body || {};
-    const paxes = Array.isArray(data.paxes) ? data.paxes : [];
-    if (!data.email || !data.phone || !paxes.length) {
-      return res.status(400).json({ success: false, message: "Email, phone and at least one pax are required" });
+    const travellers = Number(data.travellers);
+    const passports = toList(data.passports);
+
+    const errors = [];
+    if (!data.email || !data.phone) errors.push("Email and phone are required");
+    if (!String(data.destination || "").trim()) errors.push("Destination country is required");
+    if (!isDay(data.travelDate)) errors.push("Start date is required");
+    if (!isDay(data.returnDate)) errors.push("End date is required");
+    if (isDay(data.travelDate) && isDay(data.returnDate) && data.returnDate < data.travelDate) {
+      errors.push("End date cannot be before start date");
     }
-
-    const created = [];
-    for (const pax of paxes) {
-      if (!pax.insuranceType || !pax.travelDate || !pax.destination || !pax.passport?.url) {
-        return res.status(400).json({ success: false, message: "Each pax must include insuranceType, travelDate, destination and passport" });
-      }
-
-      const payload = {
-        userId: req.user?.id || null,
-        name: data.name || "",
-        email: data.email,
-        phone: data.phone,
-        insuranceType: pax.insuranceType,
-        travelDate: pax.travelDate,
-        returnDate: pax.returnDate || "",
-        tripDuration: String(pax.tripDuration || ""),
-        destination: pax.destination,
-        specialRequirements: pax.specialRequirements || "",
-        enquiryDate: data.enquiryDate || new Date().toISOString().split("T")[0],
-        submittedAt: data.submittedAt ? new Date(data.submittedAt) : new Date(),
-        tracking: data.tracking || {},
-      };
-
-      const submission = await createSubmission({
-        Model: Insurance,
-        submissionType: SUBMISSION_TYPE,
-        payload,
-        documentsInput: [pax.passport],
-        actor: { role: req.user ? "user" : "system", email: data.email },
-      });
-
-      created.push(await getSubmissionById({ Model: Insurance, id: submission.id }));
+    if (!Number.isInteger(travellers) || travellers < 1 || travellers > MAX_TRAVELLERS) {
+      errors.push(`No. of travellers must be between 1 and ${MAX_TRAVELLERS}`);
     }
+    if (passports.length !== travellers) errors.push("Upload one passport copy for each traveller");
+    if (errors.length) return res.status(400).json({ success: false, message: errors[0], errors });
 
-    return res.json({ success: true, items: created, message: "Insurance enquiry received" });
+    const payload = {
+      userId: req.user?.id || null,
+      name: data.name || "",
+      email: data.email,
+      phone: data.phone,
+      insuranceType: "Travel Insurance",
+      travelDate: data.travelDate,
+      returnDate: data.returnDate,
+      tripDuration: String(daysBetween(data.travelDate, data.returnDate)),
+      destination: String(data.destination).trim(),
+      specialRequirements: "",
+      enquiryDate: new Date().toISOString().split("T")[0],
+      submittedAt: data.submittedAt ? new Date(data.submittedAt) : new Date(),
+      tracking: { ...(data.tracking || {}), travellers },
+    };
+
+    const submission = await createSubmission({
+      Model: Insurance,
+      submissionType: SUBMISSION_TYPE,
+      payload,
+      documentsInput: indexPassports(passports),
+      actor: { role: req.user ? "user" : "system", email: data.email },
+    });
+
+    const item = await getSubmissionById({ Model: Insurance, id: submission.id });
+    return res.json({ success: true, item, items: [item], message: "Insurance enquiry received" });
   } catch (err) {
-    console.error("Create insurance error:", err);
+    console.error("Create insurance error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -68,7 +82,7 @@ const getAllInsurance = async (req, res) => {
     });
     return res.json({ success: true, ...result });
   } catch (err) {
-    console.error("Get insurance error:", err);
+    console.error("Get insurance error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -84,7 +98,7 @@ const getMyInsurance = async (req, res) => {
     });
     return res.json({ success: true, ...result });
   } catch (err) {
-    console.error("Get my insurance error:", err);
+    console.error("Get my insurance error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -95,7 +109,7 @@ const getInsuranceById = async (req, res) => {
     if (!item) return res.status(404).json({ success: false, message: "Not found" });
     return res.json({ success: true, item });
   } catch (err) {
-    console.error("Get insurance by id error:", err);
+    console.error("Get insurance by id error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -119,7 +133,7 @@ const updateInsuranceById = async (req, res) => {
     const hydrated = await getSubmissionById({ Model: Insurance, id: req.params.id, withHistory: true });
     return res.json({ success: true, item: hydrated });
   } catch (err) {
-    console.error("Update insurance error:", err);
+    console.error("Update insurance error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -130,7 +144,7 @@ const deleteInsuranceById = async (req, res) => {
     if (!ok) return res.status(404).json({ success: false, message: "Not found" });
     return res.json({ success: true, message: "Deleted" });
   } catch (err) {
-    console.error("Delete insurance error:", err);
+    console.error("Delete insurance error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };

@@ -64,8 +64,8 @@ const createTranslation = async (req, res) => {
 
     return res.status(201).json({ message: "Enquiry stored successfully", id: hydrated.id, item: hydrated, emails: { userSent, adminSent } });
   } catch (err) {
-    console.error("Create Translation enquiry error:", err);
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    console.error("Create Translation enquiry error:", err?.name || "Error", err?.code || "");
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -77,7 +77,7 @@ const getAllTranslations = async (req, res) => {
     });
     return res.json({ count: result.pagination.total, ...result });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -90,7 +90,7 @@ const getMyTranslations = async (req, res) => {
     });
     return res.json({ count: result.pagination.total, ...result });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -100,7 +100,7 @@ const getTranslationById = async (req, res) => {
     if (!item) return res.status(404).json({ message: "Not found" });
     return res.json(item);
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -110,7 +110,7 @@ const deleteTranslationById = async (req, res) => {
     if (!ok) return res.status(404).json({ message: "Not found" });
     return res.json({ message: "Deleted successfully", id: req.params.id });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -123,7 +123,7 @@ const resendTranslationEmailsById = async (req, res) => {
     try { await buildAdminEmail(item).send(); adminSent = true; await markEmailSent({ submission: item, kind: "admin" }); } catch (e) {}
     return res.json({ message: "Emails attempted", emails: { userSent, adminSent } });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
@@ -148,7 +148,7 @@ const updateTranslationById = async (req, res) => {
     const hydrated = await getSubmissionById({ Model: Translation, id: req.params.id, withHistory: true });
     return res.json({ message: "Updated successfully", item: hydrated });
   } catch (err) {
-    return res.status(500).json({ message: "Server error", error: String(err?.message || err) });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 

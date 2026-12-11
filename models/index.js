@@ -13,9 +13,9 @@ const Insurance = require("./insuranceModels/InsuranceModel");
 const MeetGreet = require("./meetGreetModels/MeetGreetModel");
 const DummyTicket = require("./dummyTicketModels/DummyTicketModel");
 const Courier = require("./courierModels/CourierModel");
-const Payment = require("./paymentModels/PaymentModel");
 const Document = require("./Document");
 const StatusHistory = require("./StatusHistory");
+const { AuthSession, AdminSecurity, AuthOtp } = require("./securityModels/SecurityModels");
 
 const SUBMISSION_MODELS = {
   evisa: EVisa,
@@ -41,7 +41,6 @@ function initModels() {
   User.hasMany(Insurance, { foreignKey: "userId", as: "insurances" });
   User.hasMany(MeetGreet, { foreignKey: "userId", as: "meetGreets" });
   User.hasMany(DummyTicket, { foreignKey: "userId", as: "dummyTickets" });
-  User.hasMany(Payment, { foreignKey: "userId", as: "payments" });
 
   EVisa.belongsTo(User, { foreignKey: "userId", as: "user" });
   Hrd.belongsTo(User, { foreignKey: "userId", as: "user" });
@@ -53,7 +52,6 @@ function initModels() {
   Insurance.belongsTo(User, { foreignKey: "userId", as: "user" });
   MeetGreet.belongsTo(User, { foreignKey: "userId", as: "user" });
   DummyTicket.belongsTo(User, { foreignKey: "userId", as: "user" });
-  Payment.belongsTo(User, { foreignKey: "userId", as: "user" });
 
   Object.entries(SUBMISSION_MODELS).forEach(([type, Model]) => {
     Model.hasMany(Document, {
@@ -87,9 +85,11 @@ module.exports = {
   MeetGreet,
   DummyTicket,
   Courier,
-  Payment,
   Document,
   StatusHistory,
+  AuthSession,
+  AdminSecurity,
+  AuthOtp,
   SUBMISSION_MODELS,
   SUBMISSION_TYPES: Object.keys(SUBMISSION_MODELS),
 };

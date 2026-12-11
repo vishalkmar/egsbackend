@@ -14,6 +14,9 @@ const getTransporter = () => {
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 20_000,
+    // never let message content read local files or fetch URLs (SSRF / file read)
+    disableFileAccess: true,
+    disableUrlAccess: true,
   });
 };
 
@@ -24,17 +27,39 @@ const sendOtpEmail = async ({ to, otp }) => {
   await transporter.sendMail({
     from,
     to,
-    subject: "Your Login OTP",
-    text: `Your OTP is ${otp}. It will expire soon. Do not share it with anyone.`,
+    subject: "Your EGS Group verification code",
+    text: `Your verification code is ${otp}. It expires in 10 minutes. Never share it with anyone.`,
     html: `
       <div style="font-family: Arial, sans-serif; line-height:1.6">
-        <h2>Your Login OTP</h2>
-        <p>Your OTP is:</p>
+        <h2>Your verification code</h2>
+        <p>Your code is:</p>
         <div style="font-size:24px; font-weight:700; letter-spacing:3px">${otp}</div>
-        <p>This OTP will expire shortly. Do not share it with anyone.</p>
+        <p>This code expires in 10 minutes. EGS Group will never ask you for it. If you did not request it, ignore this email.</p>
       </div>
     `,
   });
 };
 
-module.exports = { sendOtpEmail };
+/** Generic security code email (admin login, security changes) */
+const sendCodeEmail = async ({ to, code, purposeText, warning }) => {
+  const transporter = getTransporter();
+  const from = process.env.EMAIL_FROM || process.env.EMAIL_USER;
+  const safePurpose = String(purposeText || "verification").replace(/[<>&"']/g, "");
+  const warn = String(warning || "If this was not you, change the admin password immediately.").replace(/[<>&"']/g, "");
+  await transporter.sendMail({
+    from,
+    to,
+    subject: `EGS Group security code (${safePurpose})`,
+    text: `Your security code for ${safePurpose} is ${code}. It expires in 10 minutes. ${warn}`,
+    html: `
+      <div style="font-family: Arial, sans-serif; line-height:1.6">
+        <h2>Security code</h2>
+        <p>Requested for: <b>${safePurpose}</b></p>
+        <div style="font-size:24px; font-weight:700; letter-spacing:3px">${code}</div>
+        <p>This code expires in 10 minutes. ${warn}</p>
+      </div>
+    `,
+  });
+};
+
+module.exports = { sendOtpEmail, sendCodeEmail, getTransporter };

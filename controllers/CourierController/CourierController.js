@@ -23,7 +23,7 @@ const listCouriers = async (req, res) => {
     });
     return res.json({ success: true, items });
   } catch (err) {
-    console.error("List couriers error:", err);
+    console.error("List couriers error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -50,7 +50,7 @@ const createCourier = async (req, res) => {
     plain.amountDisplay = `Rs ${Number(plain.amount).toFixed(2)}`;
     return res.status(201).json({ success: true, item: plain });
   } catch (err) {
-    console.error("Create courier error:", err);
+    console.error("Create courier error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -79,7 +79,7 @@ const updateCourier = async (req, res) => {
     plain.amountDisplay = `Rs ${Number(plain.amount).toFixed(2)}`;
     return res.json({ success: true, item: plain });
   } catch (err) {
-    console.error("Update courier error:", err);
+    console.error("Update courier error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -92,7 +92,7 @@ const deleteCourier = async (req, res) => {
     await courier.destroy();
     return res.json({ success: true, message: "Deleted" });
   } catch (err) {
-    console.error("Delete courier error:", err);
+    console.error("Delete courier error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -101,13 +101,28 @@ const trackCourier = async (req, res) => {
   try {
     const { number } = req.query;
     if (!number) return res.status(400).json({ success: false, message: "Courier number is required" });
-    const courier = await Courier.findOne({ where: { courierNumber: String(number).trim() } });
+    const value = String(number).trim();
+    if (!/^[A-Za-z0-9-]{4,40}$/.test(value)) {
+      return res.status(404).json({ success: false, message: "Courier not found" });
+    }
+    const courier = await Courier.findOne({ where: { courierNumber: value } });
     if (!courier) return res.status(404).json({ success: false, message: "Courier not found" });
     const plain = courier.toJSON();
-    plain.amountDisplay = `Rs ${Number(plain.amount).toFixed(2)}`;
-    return res.json({ success: true, item: plain });
+    // Public endpoint: only tracking info, never the person's name, email, phone, address or notes
+    const item = {
+      courierNumber: plain.courierNumber,
+      serviceName: plain.serviceName,
+      status: plain.status,
+      paymentStatus: plain.paymentStatus,
+      amountDisplay: `Rs ${Number(plain.amount || 0).toFixed(2)}`,
+      trackingHistory: Array.isArray(plain.trackingNotes)
+        ? plain.trackingNotes.map((n) => ({ toStatus: n.toStatus || "Update", note: n.text || n.note || "", createdAt: n.at || n.createdAt }))
+        : [],
+      updatedAt: plain.updatedAt,
+    };
+    return res.json({ success: true, item });
   } catch (err) {
-    console.error("Track courier error:", err);
+    console.error("Track courier error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };

@@ -55,10 +55,8 @@ const createHrd = async (req, res) => {
     const validationErrors = [];
     bodies.forEach((data, index) => {
       if (!data.email || !data.mobile) validationErrors.push(`Pax ${index + 1}: Email and mobile are required`);
+      // The form now sends only: state of study + number of documents + uploads
       if (!data.state) validationErrors.push(`Pax ${index + 1}: State is required`);
-      if (!data.district) validationErrors.push(`Pax ${index + 1}: District is required`);
-      if (!data.docType) validationErrors.push(`Pax ${index + 1}: Document type is required`);
-      if (!Array.isArray(data.selectedDocs) || !data.selectedDocs.length) validationErrors.push(`Pax ${index + 1}: At least one document is required`);
       if (Number(data.docCount || 0) < 1) validationErrors.push(`Pax ${index + 1}: docCount must be at least 1`);
       if (!Array.isArray(data.documents) || data.documents.length !== Number(data.docCount || 0)) {
         validationErrors.push(`Pax ${index + 1}: documents count must match docCount`);
@@ -113,7 +111,7 @@ const createHrd = async (req, res) => {
 
     return res.json({ success: true, item: items[0], items, message: "HRD Attestation enquiry received" });
   } catch (err) {
-    console.error("Create HRD enquiry error:", err);
+    console.error("Create HRD enquiry error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -126,7 +124,7 @@ const getAllHrds = async (req, res) => {
     });
     return res.json({ success: true, ...result });
   } catch (err) {
-    console.error("Get all HRD error:", err);
+    console.error("Get all HRD error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -139,7 +137,7 @@ const getMyHrds = async (req, res) => {
     });
     return res.json({ success: true, ...result });
   } catch (err) {
-    console.error("Get my HRD error:", err);
+    console.error("Get my HRD error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -150,7 +148,7 @@ const getHrdById = async (req, res) => {
     if (!item) return res.status(404).json({ success: false, message: "Not found" });
     return res.json({ success: true, item });
   } catch (err) {
-    console.error("Get HRD by id error:", err);
+    console.error("Get HRD by id error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -161,7 +159,7 @@ const deleteHrdById = async (req, res) => {
     if (!ok) return res.status(404).json({ success: false, message: "Not found" });
     return res.json({ success: true, message: "Deleted" });
   } catch (err) {
-    console.error("Delete HRD by id error:", err);
+    console.error("Delete HRD by id error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -183,7 +181,7 @@ const resendHrdEmailsById = async (req, res) => {
 
     return res.json({ success: true, item, message: "Emails resent" });
   } catch (err) {
-    console.error("Resend HRD emails error:", err);
+    console.error("Resend HRD emails error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -209,7 +207,7 @@ const updateHrdById = async (req, res) => {
     const hydrated = await getSubmissionById({ Model: Hrd, id: req.params.id, withHistory: true });
     return res.json({ success: true, item: hydrated });
   } catch (err) {
-    console.error("Update HRD error:", err);
+    console.error("Update HRD error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };

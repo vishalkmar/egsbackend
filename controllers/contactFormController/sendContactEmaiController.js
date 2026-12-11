@@ -1,5 +1,5 @@
 const { z } = require("zod");
-const nodemailer = require("nodemailer");
+const { getTransporter } = require("../../utils/mailer");
 
 const contactSchema = z.object({
   name: z.string().trim().min(2).max(80),
@@ -97,12 +97,9 @@ exports.sendContactEmail = async (req, res) => {
       return res.status(500).json({ success: false, message: "Contact email not configured" });
     }
 
-    const transporter = nodemailer.createTransport({
-      service: "gmail",
-      auth: { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS },
-    });
+    const transporter = getTransporter();
 
-    const subject = `New Enquiry: ${serviceType} — ${name}`;
+    const subject = `New Enquiry: ${serviceType} - ${name}`.replace(/[\r\n]+/g, " ");
 
     await transporter.sendMail({
       from: process.env.EMAIL_USER,
@@ -115,7 +112,7 @@ exports.sendContactEmail = async (req, res) => {
 
     return res.status(200).json({ success: true, message: "Message sent" });
   } catch (err) {
-    console.error("sendContactEmail error:", err);
+    console.error("[contact] send failed:", err.code || err.name);
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };

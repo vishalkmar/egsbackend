@@ -1,5 +1,6 @@
 const { DataTypes } = require("sequelize");
 const { sequelize } = require("../config/db");
+const { docKind } = require("../utils/documentKinds");
 
 const SUBMISSION_TYPES = [
   "evisa",
@@ -31,6 +32,11 @@ const Document = sequelize.define(
     mimeType: { type: DataTypes.STRING(150), allowNull: false },
     size: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     url: { type: DataTypes.TEXT, allowNull: false },
+    // Not a DB column: "passport" for passport copies, otherwise "document"
+    kind: {
+      type: DataTypes.VIRTUAL,
+      get() { return docKind(this.getDataValue("index")); },
+    },
   },
   {
     tableName: "documents",

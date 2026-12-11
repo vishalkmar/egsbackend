@@ -1,14 +1,16 @@
+const { z } = require("zod");
+const { _schemas: { nameField, phoneField } } = require("../controllers/UserAuthController/UserAuth");
 const router = require("express").Router();
 const { Op } = require("sequelize");
 const { requireUser } = require("../middleware/userAuth");
 const {
-  EVisa, Hrd, MeaEnquiry, PccLegalization, StickerVisa, Translation,
-  AssistantAppointment, Insurance, MeetGreet,
+  Hrd, MeaEnquiry, PccLegalization, StickerVisa, Translation,
+  Insurance, DummyTicket,
   Document, StatusHistory, SUBMISSION_MODELS, User,
 } = require("../models");
 
 router.get("/user/me", requireUser, (req, res) => {
-  return res.status(200).json({ success: true, user: req.user });
+  return res.status(200).json({ success: true, user: { id: req.user.id, email: req.user.email, role: "user" } });
 });
 
 router.get("/user/profile", requireUser, async (req, res) => {
@@ -28,22 +30,19 @@ router.get("/user/profile", requireUser, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("/user/profile error:", err);
+    console.error("/user/profile error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 });
 
 router.patch("/user/profile", requireUser, async (req, res) => {
   try {
-    const name = String(req.body?.name || "").trim();
-    const phone = String(req.body?.phone || "").trim();
-
-    if (name.length < 2 || name.length > 100) {
-      return res.status(400).json({ success: false, message: "Name must be 2-100 characters" });
+    // same rules as sign-up (letters-only names, digit phones; no markup or line breaks)
+    const parsed = z.object({ name: nameField, phone: phoneField }).strict().safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, message: parsed.error.issues[0]?.message || "Invalid input" });
     }
-    if (phone.length < 10 || phone.length > 15) {
-      return res.status(400).json({ success: false, message: "Phone must be 10-15 characters" });
-    }
+    const { name, phone } = parsed.data;
 
     const user = await User.findByPk(req.user.id);
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
@@ -62,7 +61,7 @@ router.patch("/user/profile", requireUser, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("PATCH /user/profile error:", err);
+    console.error("PATCH /user/profile error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 });
@@ -75,15 +74,13 @@ router.get("/user/dashboard", requireUser, async (req, res) => {
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10));
 
     const services = [
-      { type: "evisa", Model: EVisa, label: "E-Visa" },
       { type: "hrd", Model: Hrd, label: "HRD Attestation" },
       { type: "mea", Model: MeaEnquiry, label: "MEA Attestation" },
       { type: "pcc", Model: PccLegalization, label: "PCC Legalization" },
       { type: "sticker_visa", Model: StickerVisa, label: "Sticker Visa" },
       { type: "translation", Model: Translation, label: "Translation" },
-      { type: "assistant_appointment", Model: AssistantAppointment, label: "Assistant & Appointment" },
       { type: "insurance", Model: Insurance, label: "Insurance" },
-      { type: "meet_greet", Model: MeetGreet, label: "Meet & Greet" },
+      { type: "dummy_ticket", Model: DummyTicket, label: "Dummy Ticket" },
     ];
 
     const counts = {};
@@ -144,13 +141,13 @@ router.get("/user/dashboard", requireUser, async (req, res) => {
 
     return res.json({
       success: true,
-      user: req.user,
+      user: { id: req.user.id, email: req.user.email, role: "user" },
       stats,
       counts,
       recents: recents.slice(0, limit),
     });
   } catch (err) {
-    console.error("/user/dashboard error:", err);
+    console.error("/user/dashboard error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 });
@@ -165,16 +162,23 @@ router.get("/user/submissions", requireUser, async (req, res) => {
     const search = String(req.query.search || "").trim().toLowerCase();
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
 
+    // Submit date filter: ?from=YYYY-MM-DD&to=YYYY-MM-DD (dono inclusive)
+    const parseDay = (value, endOfDay) => {
+      if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(String(value))) return null;
+      const d = new Date(`${value}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}`);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+    const fromDate = parseDay(req.query.from, false);
+    const toDate = parseDay(req.query.to, true);
+
     const services = [
-      { type: "evisa", Model: EVisa },
       { type: "hrd", Model: Hrd },
       { type: "mea", Model: MeaEnquiry },
       { type: "pcc", Model: PccLegalization },
       { type: "sticker_visa", Model: StickerVisa },
       { type: "translation", Model: Translation },
-      { type: "assistant_appointment", Model: AssistantAppointment },
       { type: "insurance", Model: Insurance },
-      { type: "meet_greet", Model: MeetGreet },
+      { type: "dummy_ticket", Model: DummyTicket },
     ];
 
     const all = [];
@@ -182,6 +186,12 @@ router.get("/user/submissions", requireUser, async (req, res) => {
       if (serviceType && svc.type !== serviceType) continue;
       const where = { userId };
       if (status) where.status = { [Op.in]: status };
+      if (fromDate || toDate) {
+        where.createdAt = {
+          ...(fromDate && { [Op.gte]: fromDate }),
+          ...(toDate && { [Op.lte]: toDate }),
+        };
+      }
       const rows = await svc.Model.findAll({
         where, order: [["createdAt", "DESC"]],
       });
@@ -221,7 +231,7 @@ router.get("/user/submissions", requireUser, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("/user/submissions error:", err);
+    console.error("/user/submissions error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 });
@@ -230,17 +240,18 @@ router.get("/user/submissions", requireUser, async (req, res) => {
 router.get("/user/submissions/:type/:id/timeline", requireUser, async (req, res) => {
   try {
     const { type, id } = req.params;
-    const Model = SUBMISSION_MODELS[type];
+    const Model = Object.hasOwn(SUBMISSION_MODELS, type) ? SUBMISSION_MODELS[type] : null;
     if (!Model) return res.status(400).json({ success: false, message: "Invalid submission type" });
 
-    const item = await Model.findByPk(id);
+    // Owner-only: the record must belong to this user (guest/legacy rows without userId too).
+    // Same 404 for "not found" and "not yours", so IDs of other users cannot be probed.
+    const item = await Model.findOne({ where: { id: String(id), userId: req.user.id } });
     if (!item) return res.status(404).json({ success: false, message: "Not found" });
-    if (item.userId && item.userId !== req.user.id) {
-      return res.status(403).json({ success: false, message: "Forbidden" });
-    }
 
+    // never expose who changed it (admin email) to users
     const history = await StatusHistory.findAll({
       where: { submissionId: id, submissionType: type },
+      attributes: ["id", "fromStatus", "toStatus", "note", "changedByRole", "createdAt"],
       order: [["createdAt", "ASC"]],
     });
 
@@ -257,7 +268,7 @@ router.get("/user/submissions/:type/:id/timeline", requireUser, async (req, res)
       currentStatus: item.status,
     });
   } catch (err) {
-    console.error("/user/submissions/:type/:id/timeline error:", err);
+    console.error("/user/submissions/:type/:id/timeline error:", err?.name || "Error", err?.code || "");
     return res.status(500).json({ success: false, message: "Server error" });
   }
 });

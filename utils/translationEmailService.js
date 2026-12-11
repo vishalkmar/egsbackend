@@ -1,17 +1,9 @@
-const nodemailer = require("nodemailer");
-require("dotenv").config();
 
-const getTransporter = () => {
-  return nodemailer.createTransport({
-    service: "gmail",
-    auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS,
-    },
-  });
-};
+const { getTransporter } = require("./mailer");
+const { safeEnquiry } = require("../security/escapeHtml");
 
-const buildUserEmail = (enquiry) => {
+const buildUserEmail = (rawEnquiry) => {
+  const enquiry = safeEnquiry(rawEnquiry);
   const subject = "Translation Enquiry Received";
 
   const text = `
@@ -76,7 +68,8 @@ EGS Group
   return { subject, text, html, send };
 };
 
-const buildAdminEmail = (enquiry) => {
+const buildAdminEmail = (rawEnquiry) => {
+  const enquiry = safeEnquiry(rawEnquiry);
   const subject = `New Translation Enquiry: ${enquiry.email} (${enquiry.docType})`;
 
   const docsHtml = (enquiry.documents || [])

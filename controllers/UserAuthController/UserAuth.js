@@ -1,326 +1,248 @@
+/**
+ * User login with email OTP.
+ *
+ * Security rules:
+ *  - The OTP is never returned by the API, only emailed. It is bcrypt-hashed at rest,
+ *    expires (OTP_EXPIRES_MIN, default 10), allows OTP_MAX_ATTEMPTS tries and is single-use
+ *    (consumed atomically, so it cannot be used twice even in parallel).
+ *  - Responses never reveal whether an email is registered, and never expose DB/SMTP errors.
+ *  - New users finish their profile with a short-lived, httpOnly "profile" token that is
+ *    only issued after a successful OTP check (the email is taken from that token, not
+ *    from the request body).
+ *  - Sessions live in httpOnly cookies (no token in the response body / localStorage).
+ */
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
 const { z } = require("zod");
 const { Op } = require("sequelize");
 
-const { User, UserOtp } = require("../../models");
+const { User, UserOtp, AuthOtp } = require("../../models");
 const { sendOtpEmail } = require("../../utils/mailer");
+const { isReviewEmail, checkReviewCode } = require("../../security/reviewAccount");
+const {
+  createSession,
+  rotateSession,
+  revokeSession,
+  revokeAll,
+  clearAuthCookies,
+  signPurpose,
+  verifyPurpose,
+  baseCookie,
+  authenticate,
+  revokeByRefresh,
+} = require("../../security/sessions");
 
 const emailField = z
   .string()
   .trim()
   .min(6)
   .max(120)
-  .regex(
-    /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/,
-    "Invalid email"
-  );
+  .regex(/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/, "Please enter a valid email");
 
-const sendOtpSchema = z.object({ email: emailField });
+const nameField = z
+  .string()
+  .trim()
+  .min(2, "Name must be at least 2 characters")
+  .max(100)
+  .regex(/^[\p{L}\p{M} .'-]+$/u, "Name can contain letters, spaces, dots, apostrophes and hyphens only");
 
-const optionalNonEmptyString = (schema) =>
-  z.preprocess((value) => {
-    if (typeof value !== "string") return value;
-    const trimmed = value.trim();
-    return trimmed === "" ? undefined : trimmed;
-  }, schema.optional());
+const phoneField = z
+  .string()
+  .trim()
+  .regex(/^\+?[0-9][0-9 -]{8,17}$/, "Please enter a valid phone number");
 
-const verifyOtpSchema = z.object({
-  email: emailField,
-  otp: z.string().regex(/^\d{6}$/, "OTP must be 6 digits"),
-  name: optionalNonEmptyString(z.string().min(2).max(100)),
-  phone: optionalNonEmptyString(z.string().min(10).max(15)),
-});
+const sendOtpSchema = z.object({ email: emailField }).strict();
+const verifyOtpSchema = z.object({ email: emailField, otp: z.string().regex(/^\d{6}$/, "Code must be 6 digits") }).strict();
+const completeProfileSchema = z.object({ name: nameField, phone: phoneField }).strict();
 
-const completeProfileSchema = z.object({
-  name: z.string().trim().min(2).max(100),
-  phone: z.string().trim().min(10).max(15),
-});
+const GENERIC_SENT = "If this email can receive messages, a verification code has been sent.";
+const GENERIC_BAD_CODE = "Invalid or expired code. Please try again or request a new code.";
+const PROFILE_COOKIE = "egs_profile";
+const PROFILE_TTL_SEC = 10 * 60;
+const RESEND_GAP_MS = 30_000;
 
 const normalizeEmail = (email) => String(email || "").trim().toLowerCase();
-
-const generateOtp = () => {
-  const n = crypto.randomInt(0, 1000000);
-  return String(n).padStart(6, "0");
-};
-
-const signToken = (payload) =>
-  jwt.sign(payload, process.env.JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || "7d",
-  });
-
-const isProd = process.env.NODE_ENV === "production";
-
-const cookieOptions = () => ({
-  httpOnly: true,
-  // For cross-subdomain (services. <-> backend.) SameSite must be 'none'
-  // and Secure must be true in production. In dev keep 'lax'.
-  secure: isProd,
-  sameSite: isProd ? "none" : "lax",
-  maxAge: 7 * 24 * 60 * 60 * 1000,
-});
-
+const otpTtlMs = () => Math.min(Math.max(Number(process.env.OTP_EXPIRES_MIN) || 10, 2), 15) * 60 * 1000;
+const maxAttempts = () => Math.min(Math.max(Number(process.env.OTP_MAX_ATTEMPTS) || 5, 3), 10);
 const profileComplete = (user) => Boolean(user && user.name && user.phone);
+const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name || "", phone: u.phone || "", role: "user" });
+const bad = (res, message, status = 400) => res.status(status).json({ success: false, message });
 
-// 1) SEND OTP — email only. Tells frontend if user already exists.
+// A fixed dummy hash so "no OTP found" costs the same time as a real compare
+const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(8).toString("hex"), 10);
+
+// 1) SEND OTP — same answer whether or not the account exists
 exports.sendUserOtp = async (req, res) => {
-  // 1) Validate input
   const parsed = sendOtpSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({
-      success: false,
-      message: parsed.error.issues[0]?.message || "Invalid input",
-    });
-  }
+  if (!parsed.success) return bad(res, parsed.error.issues[0]?.message || "Invalid input");
   const email = normalizeEmail(parsed.data.email);
 
-  // 2) Rate-limit (30s between resends)
-  let recent;
-  try {
-    recent = await UserOtp.findOne({
-      where: { email, used: false },
-      order: [["createdAt", "DESC"]],
-    });
-  } catch (err) {
-    console.error("sendUserOtp DB lookup error:", err);
-    return res.status(500).json({
-      success: false,
-      stage: "db_lookup",
-      message: err.message,
-      name: err.name,
-    });
+  // store-review test account logs in with its fixed code: nothing to send
+  if (isReviewEmail(email)) {
+    return res.status(200).json({ success: true, message: GENERIC_SENT, expiresInSec: Math.floor(otpTtlMs() / 1000) });
   }
-  if (recent?.lastSentAt) {
-    const diffMs = Date.now() - new Date(recent.lastSentAt).getTime();
-    if (diffMs < 30_000) {
-      const wait = Math.ceil((30_000 - diffMs) / 1000);
-      return res.status(429).json({
-        success: false,
-        message: `Please wait ${wait}s before resending OTP.`,
-      });
+
+  try {
+    const recent = await UserOtp.findOne({ where: { email, used: false }, order: [["createdAt", "DESC"]] });
+    if (recent?.lastSentAt && Date.now() - new Date(recent.lastSentAt).getTime() < RESEND_GAP_MS) {
+      // Same generic answer: do not tell attackers anything about timing state
+      return res.status(200).json({ success: true, message: GENERIC_SENT, expiresInSec: Math.floor(otpTtlMs() / 1000) });
     }
-  }
 
-  // 3) Generate + hash OTP, persist
-  const otp = generateOtp();
-  const expiresMin = Number(process.env.OTP_EXPIRES_MIN || 10);
-  const expiresAt = new Date(Date.now() + expiresMin * 60 * 1000);
+    const otp = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+    const otpHash = await bcrypt.hash(otp, 10);
 
-  try {
-    const otpHash = await bcrypt.hash(otp, 12);
-
-    await UserOtp.update(
-      { used: true },
-      { where: { email, used: false } }
-    );
-
+    await UserOtp.update({ used: true }, { where: { email, used: false } });
     await UserOtp.create({
       email,
       otpHash,
-      expiresAt,
+      expiresAt: new Date(Date.now() + otpTtlMs()),
       attempts: 0,
-      maxAttempts: Number(process.env.OTP_MAX_ATTEMPTS || 5),
+      maxAttempts: maxAttempts(),
       used: false,
       lastSentAt: new Date(),
     });
-  } catch (err) {
-    console.error("sendUserOtp DB write error:", err);
-    return res.status(500).json({
-      success: false,
-      stage: "db_write",
-      message: err.message,
-      name: err.name,
-    });
-  }
 
-  // 4) Send the email — isolated so we know if SMTP is the failing piece
-  try {
-    if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
-      throw new Error("EMAIL_USER / EMAIL_PASS not configured on server");
+    try {
+      await sendOtpEmail({ to: email, otp });
+    } catch (err) {
+      console.error("[otp] email send failed:", err.code || err.name);
     }
-    await sendOtpEmail({ to: email, otp });
   } catch (err) {
-    console.error("sendUserOtp email error:", err);
-    return res.status(502).json({
-      success: false,
-      stage: "email",
-      message: err.message,
-      code: err.code,
-      command: err.command,
-    });
+    console.error("[otp] send failed:", err.name);
   }
 
-  // 5) Profile status for frontend
-  let existing = null;
-  try {
-    existing = await User.findOne({ where: { email } });
-  } catch (err) {
-    console.error("sendUserOtp user lookup (non-fatal):", err);
-  }
-
-  return res.status(200).json({
-    success: true,
-    message: "OTP sent to your email.",
-    expiresInSec: Math.floor((expiresAt.getTime() - Date.now()) / 1000),
-    exists: Boolean(existing),
-    needsProfile: !profileComplete(existing),
-  });
+  return res.status(200).json({ success: true, message: GENERIC_SENT, expiresInSec: Math.floor(otpTtlMs() / 1000) });
 };
 
-// 2) VERIFY OTP — name/phone optional for returning users, required for new users
+// 2) VERIFY OTP
 exports.verifyUserOtp = async (req, res) => {
   try {
     const parsed = verifyOtpSchema.safeParse(req.body);
-    if (!parsed.success) {
-      return res.status(400).json({ success: false, message: parsed.error.issues[0]?.message || "Invalid input" });
-    }
-
+    if (!parsed.success) return bad(res, parsed.error.issues[0]?.message || "Invalid input");
     const email = normalizeEmail(parsed.data.email);
-    const otp = parsed.data.otp;
 
-    const otpDoc = await UserOtp.findOne({
-      where: { email, used: false },
-      order: [["createdAt", "DESC"]],
-    });
-    if (!otpDoc) {
-      return res.status(400).json({ success: false, message: "OTP not found. Please request a new OTP." });
-    }
-    if (otpDoc.expiresAt.getTime() < Date.now()) {
-      otpDoc.used = true;
-      await otpDoc.save();
-      return res.status(400).json({ success: false, message: "OTP expired. Please request a new OTP." });
-    }
-    if (otpDoc.attempts >= otpDoc.maxAttempts) {
-      otpDoc.used = true;
-      await otpDoc.save();
-      return res.status(429).json({ success: false, message: "Too many attempts. Please request a new OTP." });
-    }
-
-    const match = await bcrypt.compare(otp, otpDoc.otpHash);
-    if (!match) {
-      otpDoc.attempts += 1;
-      await otpDoc.save();
-      return res.status(400).json({ success: false, message: "Invalid OTP." });
-    }
-
-    otpDoc.used = true;
-    await otpDoc.save();
-
-    let user = await User.findOne({ where: { email } });
-
-    if (!user) {
-      // New user — must provide name + phone in this call
-      if (!parsed.data.name || !parsed.data.phone) {
-        return res.status(200).json({
-          success: true,
-          needsProfile: true,
-          message: "OTP verified. Please complete your profile (name + phone) to continue.",
-          email,
-        });
+    if (isReviewEmail(email)) {
+      if (!checkReviewCode(parsed.data.otp)) {
+        await bcrypt.compare(parsed.data.otp, DUMMY_HASH); // same timing as a normal miss
+        return bad(res, GENERIC_BAD_CODE);
       }
-      user = await User.create({
-        email,
-        name: parsed.data.name,
-        phone: parsed.data.phone,
-        lastLoginAt: new Date(),
-      });
+      return finishLogin(req, res, email, `review:${crypto.randomUUID()}`);
+    }
+
+    const otpDoc = await UserOtp.findOne({ where: { email, used: false }, order: [["createdAt", "DESC"]] });
+    if (!otpDoc || otpDoc.expiresAt.getTime() < Date.now() || otpDoc.attempts >= otpDoc.maxAttempts) {
+      await bcrypt.compare(parsed.data.otp, DUMMY_HASH); // equalise timing
+      if (otpDoc) await UserOtp.update({ used: true }, { where: { id: otpDoc.id } });
+      return bad(res, GENERIC_BAD_CODE);
+    }
+
+    // take an attempt slot atomically: parallel guesses can never exceed maxAttempts
+    const [slot] = await UserOtp.update(
+      { attempts: UserOtp.sequelize.literal("attempts + 1") },
+      { where: { id: otpDoc.id, used: false, attempts: { [Op.lt]: otpDoc.maxAttempts } } }
+    );
+    if (slot !== 1) {
+      await bcrypt.compare(parsed.data.otp, DUMMY_HASH);
+      return bad(res, GENERIC_BAD_CODE);
+    }
+    const match = await bcrypt.compare(parsed.data.otp, otpDoc.otpHash);
+    if (!match) return bad(res, GENERIC_BAD_CODE);
+
+    // single use: only the first request that flips used=false -> true wins
+    const [consumed] = await UserOtp.update({ used: true }, { where: { id: otpDoc.id, used: false } });
+    if (consumed !== 1) return bad(res, GENERIC_BAD_CODE);
+
+    return finishLogin(req, res, email, otpDoc.id);
+  } catch (err) {
+    console.error("[otp] verify failed:", err.name);
+    return bad(res, "Server error", 500);
+  }
+};
+
+// after a verified code: log in, or ask a new/incomplete account for its profile first
+async function finishLogin(req, res, email, otpId) {
+  const user = await User.findOne({ where: { email } });
+  if (!profileComplete(user)) {
+    const profileToken = signPurpose("profile", { email, otpId }, PROFILE_TTL_SEC);
+    res.cookie(PROFILE_COOKIE, profileToken, { ...baseCookie(), path: "/api/auth/user", maxAge: PROFILE_TTL_SEC * 1000 });
+    return res.status(200).json({ success: true, needsProfile: true, message: "Code verified. Please complete your profile." });
+  }
+
+  await user.update({ lastLoginAt: new Date() });
+  await createSession(req, res, "user", { subjectId: user.id, email: user.email });
+  return res.status(200).json({ success: true, message: "Login successful", user: publicUser(user) });
+}
+
+// 3) COMPLETE PROFILE — only with the profile token issued by a successful OTP check
+exports.completeProfile = async (req, res) => {
+  try {
+    let claims;
+    try {
+      claims = verifyPurpose("profile", req.cookies?.[PROFILE_COOKIE]);
+    } catch {
+      return bad(res, "Verification expired. Please request a new code.", 401);
+    }
+    const parsed = completeProfileSchema.safeParse(req.body);
+    if (!parsed.success) return bad(res, parsed.error.issues[0]?.message || "Invalid input");
+
+    const email = normalizeEmail(claims.email);
+    // the profile token works once (marker keyed by the OTP it was issued for)
+    const [, created] = await AuthOtp.findOrCreate({
+      where: { subject: `profile:${claims.otpId}`, purpose: "profile_token" },
+      defaults: { codeHash: "used", sentTo: email, expiresAt: new Date(Date.now() + PROFILE_TTL_SEC * 1000), usedAt: new Date() },
+    });
+    if (!created) return bad(res, "Verification expired. Please request a new code.", 401);
+    let user = await User.findOne({ where: { email } });
+    if (!user) {
+      user = await User.create({ email, name: parsed.data.name, phone: parsed.data.phone, lastLoginAt: new Date() });
     } else {
-      // Returning user — patch profile if missing & provided, then login
+      // only fills missing fields; an existing complete profile is never overwritten here
       const updates = { lastLoginAt: new Date() };
-      if (!user.name && parsed.data.name) updates.name = parsed.data.name;
-      if (!user.phone && parsed.data.phone) updates.phone = parsed.data.phone;
+      if (!user.name) updates.name = parsed.data.name;
+      if (!user.phone) updates.phone = parsed.data.phone;
       await user.update(updates);
     }
 
-    if (!profileComplete(user)) {
-      return res.status(200).json({
-        success: true,
-        needsProfile: true,
-        message: "OTP verified. Please complete your profile to continue.",
-        email,
-      });
-    }
-
-    const token = signToken({ userId: user.id, email: user.email, role: "user" });
-    res.cookie("access_token", token, cookieOptions());
-
-    return res.status(200).json({
-      success: true,
-      message: "Login successful",
-      token,
-      user: { id: user.id, email: user.email, name: user.name, phone: user.phone, role: "user" },
-    });
+    res.clearCookie(PROFILE_COOKIE, { ...baseCookie(), path: "/api/auth/user" });
+    await createSession(req, res, "user", { subjectId: user.id, email: user.email });
+    return res.status(200).json({ success: true, message: "Profile completed. You are logged in.", user: publicUser(user) });
   } catch (err) {
-    console.error("verifyUserOtp error:", err);
-    return res.status(500).json({ success: false, message: "Server error" });
+    console.error("[profile] complete failed:", err.name);
+    return bad(res, "Server error", 500);
   }
 };
 
-// 3) COMPLETE PROFILE — for users who verified OTP but didn't have name/phone yet
-exports.completeProfile = async (req, res) => {
+// 4) REFRESH — rotates the refresh token (re-use of an old one revokes the session family)
+exports.refreshUser = async (req, res) => {
   try {
-    const { email } = req.body || {};
-    const parsed = completeProfileSchema.safeParse(req.body);
-    if (!parsed.success || !email) {
-      return res.status(400).json({ success: false, message: parsed.error?.issues?.[0]?.message || "Email, name and phone required" });
-    }
-    const normalizedEmail = normalizeEmail(email);
-
-    // Profile completion only allowed within 5 min of a verified OTP
-    const recentVerified = await UserOtp.findOne({
-      where: {
-        email: normalizedEmail,
-        used: true,
-        updatedAt: { [Op.gte]: new Date(Date.now() - 5 * 60 * 1000) },
-      },
-      order: [["updatedAt", "DESC"]],
+    await rotateSession(req, res, "user", {
+      emailFor: async (id) => (await User.findByPk(id))?.email || null,
     });
-    if (!recentVerified) {
-      return res.status(401).json({ success: false, message: "OTP verification expired. Please request a new OTP." });
-    }
-
-    let user = await User.findOne({ where: { email: normalizedEmail } });
-    if (!user) {
-      user = await User.create({
-        email: normalizedEmail,
-        name: parsed.data.name,
-        phone: parsed.data.phone,
-        lastLoginAt: new Date(),
-      });
-    } else {
-      await user.update({
-        name: parsed.data.name,
-        phone: parsed.data.phone,
-        lastLoginAt: new Date(),
-      });
-    }
-
-    const token = signToken({ userId: user.id, email: user.email, role: "user" });
-    res.cookie("access_token", token, cookieOptions());
-
-    return res.status(200).json({
-      success: true,
-      message: "Profile completed and login successful",
-      token,
-      user: { id: user.id, email: user.email, name: user.name, phone: user.phone, role: "user" },
-    });
+    return res.status(200).json({ success: true });
   } catch (err) {
-    console.error("completeProfile error:", err);
-    return res.status(500).json({ success: false, message: "Server error" });
+    return bad(res, "Session expired. Please log in again.", 401);
   }
 };
 
-exports.logoutUser = async (_req, res) => {
+// 5) LOGOUT — ends this session on the server too
+exports.logoutUser = async (req, res) => {
   try {
-    res.clearCookie("access_token", {
-      httpOnly: true,
-      secure: isProd,
-      sameSite: isProd ? "none" : "lax",
-    });
-    return res.status(200).json({ success: true, message: "Logged out successfully" });
-  } catch (err) {
-    console.error("logoutUser error:", err);
-    return res.status(500).json({ success: false, message: "Server error" });
+    const auth = await authenticate(req, "user");
+    if (auth) await revokeSession(auth.sid, "logout");
+    await revokeByRefresh(req, "user", "logout");
+  } catch {
+    // ignore
   }
+  clearAuthCookies(res, "user");
+  return res.status(200).json({ success: true, message: "Logged out" });
 };
+
+// 6) LOGOUT EVERYWHERE
+exports.logoutAllUser = async (req, res) => {
+  await revokeAll("user", req.user.id, { reason: "logout_all" });
+  clearAuthCookies(res, "user");
+  return res.status(200).json({ success: true, message: "Logged out from all devices" });
+};
+
+exports._schemas = { nameField, phoneField };
