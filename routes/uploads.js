@@ -10,15 +10,25 @@
  *  - Max 5 MB per file.
  *  - The real file type is read from the file's own bytes (the browser's label is not
  *    trusted). Allowed: PDF, JPEG, PNG, WEBP.
- *  - Stored on our Cloudinary account (CLOUDINARY_CLOUD_NAME + CLOUDINARY_UPLOAD_PRESET
- *    in the backend env).
+ *  - Stored on our Cloudinary account with a SIGNED upload: CLOUDINARY_CLOUD_NAME,
+ *    CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET in the backend env. The secret never
+ *    leaves the server, and no public upload preset is needed.
+ *    Fallback: an unsigned CLOUDINARY_UPLOAD_PRESET, if no key/secret is set.
  */
+const crypto = require("crypto");
 const express = require("express");
 const router = express.Router();
 const { requireUser } = require("../middleware/userAuth");
 const { limits } = require("../security/http");
 
 const MAX_BYTES = 5 * 1024 * 1024;
+const FOLDER = "egs-documents";
+
+/** Cloudinary signature: sha1 of the sorted params + API secret */
+function sign(params, secret) {
+  const base = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join("&");
+  return crypto.createHash("sha1").update(base + secret).digest("hex");
+}
 
 function sniff(buf) {
   if (buf.length >= 5 && buf.subarray(0, 5).toString("latin1") === "%PDF-") return { mime: "application/pdf", ext: "pdf" };
@@ -47,8 +57,11 @@ router.post(
   express.raw({ type: "application/octet-stream", limit: MAX_BYTES }),
   async (req, res) => {
     const cloud = String(process.env.CLOUDINARY_CLOUD_NAME || "").trim();
+    const apiKey = String(process.env.CLOUDINARY_API_KEY || "").trim();
+    const apiSecret = String(process.env.CLOUDINARY_API_SECRET || "").trim();
     const preset = String(process.env.CLOUDINARY_UPLOAD_PRESET || "").trim();
-    if (!cloud || !preset) {
+    const signed = Boolean(apiKey && apiSecret);
+    if (!cloud || (!signed && !preset)) {
       console.error("[upload] Cloudinary is not configured on the server");
       return res.status(503).json({ success: false, message: "File upload is not available right now. Please try again later." });
     }
@@ -62,7 +75,15 @@ router.post(
     try {
       const form = new FormData();
       form.append("file", new Blob([buf], { type: kind.mime }), originalName);
-      form.append("upload_preset", preset);
+      if (signed) {
+        const params = { folder: FOLDER, timestamp: Math.floor(Date.now() / 1000) };
+        form.append("folder", params.folder);
+        form.append("timestamp", String(params.timestamp));
+        form.append("api_key", apiKey);
+        form.append("signature", sign(params, apiSecret));
+      } else {
+        form.append("upload_preset", preset);
+      }
       const r = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloud)}/image/upload`, {
         method: "POST",
         body: form,
@@ -71,7 +92,7 @@ router.post(
       const data = await r.json().catch(() => ({}));
       const url = String(data?.secure_url || "");
       if (!r.ok || !url.startsWith(`https://res.cloudinary.com/${cloud}/image/upload/`)) {
-        console.error("[upload] cloudinary rejected the file:", r.status);
+        console.error("[upload] cloudinary rejected the file:", r.status, String(data?.error?.message || "").slice(0, 120));
         return res.status(502).json({ success: false, message: "Upload failed. Please try again." });
       }
       return res.status(201).json({ success: true, file: { url, originalName, mimeType: kind.mime, size: buf.length } });
